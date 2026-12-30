@@ -165,7 +165,7 @@ def chrome(tmp_path, monkeypatch):
     monkeypatch.setattr(sw, "_pid_alive", lambda pid: pid in (os.getpid(), OTHER_PID))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
     for name, value in (("_SESSIONS", {}), ("_EXTRA_SESSIONS", set()), ("_BOUND", {"tid": None}),
-                        ("_DAEMON_REPOINTED", [False]), ("_EXIT_REGISTERED", [True]),
+                        ("_EXIT_REGISTERED", [True]),
                         ("_SPAWNED", set()), ("_NAVIGATED", set()), ("_LAST_TOUCH", {}),
                         ("_WINDOW_CACHE", {})):
         monkeypatch.setattr(sw, name, value)
@@ -535,17 +535,20 @@ def test_page_error_text_is_not_read_as_a_closed_tab():
     assert sw.is_target_gone(RuntimeError("No target with given id found"))
 
 
-def test_daemon_default_session_moves_off_the_user_tab(chrome, monkeypatch):
+def test_protocol_two_tabs_stay_in_background_window(chrome):
     sent = []
-
-    def daemon(req, response_timeout=None):
-        sent.append(req)
-        return chrome.daemon(req)
-    monkeypatch.setattr(sw, "_raw_send", daemon)
-    sw.bound_tab()
-    moved = [r for r in sent if r.get("meta") == "set_session"]
-    wid, anchor = sw.find_agent_window()
-    assert moved and moved[0]["target_id"] == anchor
+    def request(meta, **params):
+        return sw.request_policy({"meta": meta, **params}, _forward(chrome, sent))
+    tid = request("new_tab")["target_id"]
+    assert tid == sw.bound_tab()
+    assert {t["targetId"] for t in request("tabs")["tabs"]} == {tid}
+    assert request("switch_tab", target_id=tid, activate=True)["session_id"]
+    for op in ("switch_tab", "close_tab"):
+        with pytest.raises(RuntimeError, match="not a tab in the agent window"):
+            request(op, target_id="u1")
+    assert request("close_tab", target_id=tid)["closed"]
+    assert "u1" in chrome.pages and tid not in chrome.pages
+    assert not sent
 
 
 # ---------- accessibility snapshot refs ----------
@@ -609,3 +612,25 @@ def test_safe_mode_installs_whatever_module_loads_first(first):
     env.pop("BH_SAFE_MODE", None)
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
+
+def test_daily_offline_never_launches_chrome(monkeypatch):
+    from browser_harness import _daily_defaults, admin
+    env = {}
+    _daily_defaults(env)
+    assert env == {"BU_CDP_URL": "http://127.0.0.1:9222", "BU_NAME": "daily"}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(admin, "daemon_alive", lambda name: False)
+    def offline(*args, **kwargs):
+        raise ConnectionRefusedError
+    monkeypatch.setattr(admin.socket, "create_connection", offline)
+    monkeypatch.setattr(admin, "_launch_and_wait_for_browser", lambda *a: pytest.fail("Chrome launched"))
+    with pytest.raises(RuntimeError, match="ChromeDaily is offline"):
+        admin.ensure_daemon()
+
+
+def test_daily_telemetry_stays_off(monkeypatch):
+    from browser_harness import telemetry
+    monkeypatch.setenv("BH_TELEMETRY", "1")
+    assert not telemetry.is_enabled()
+    assert not telemetry.status()["enabled"]

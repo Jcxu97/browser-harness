@@ -661,7 +661,6 @@ def is_placeholder(tid):
 _SESSIONS = {}           # tid -> the session this process keeps on it
 _EXTRA_SESSIONS = set()  # sessions that callers attached themselves
 _BOUND = {"tid": None}   # the tab that session-less calls use
-_DAEMON_REPOINTED = [False]
 _EXIT_REGISTERED = [False]
 
 _SESSION_GONE = ("Session with given id not found", "No session with given id")
@@ -774,7 +773,6 @@ def bound_tab():
     if tid is None:
         tid = ensure_agent_tab()
         _BOUND["tid"] = tid
-        _repoint_daemon_default()
     return tid
 
 
@@ -789,28 +787,6 @@ def bind(tid):
     _BOUND["tid"] = tid
     _register_exit()
     return tid
-
-
-def _repoint_daemon_default():
-    """Move the daemon's default session off the user's tab (the daemon attaches
-    to the first real page when it starts) and onto our anchor tab. Once per process."""
-    if _DAEMON_REPOINTED[0]:
-        return
-    _DAEMON_REPOINTED[0] = True
-    try:
-        wid, anchor = find_agent_window()
-        if anchor is None:
-            return
-        cur = _raw_send({"meta": "current_tab"}).get("targetId")
-        if cur == anchor or (cur and _window_of(cur) == wid):
-            return
-        old = _raw_send({"meta": "session"}).get("session_id")
-        sid = _attach(anchor)
-        _raw_send({"meta": "set_session", "session_id": sid, "target_id": anchor})
-        if old:
-            _detach(old)
-    except Exception:
-        pass
 
 
 def _register_exit():
@@ -952,6 +928,26 @@ def request_policy(req, forward):
 
 def _meta_policy(req, forward):
     meta = req["meta"]
+    # Protocol 2 moved tab commands out of CDP. Keep them in the minimized window.
+    if meta == "tabs":
+        return {"tabs": [
+            {"targetId": t["tid"], "title": t["title"], "url": t["url"],
+             "owner": "taken" if t["busy"] else "you" if t["mine"] else None}
+            for t in list_agent_tabs()
+        ]}
+    if meta == "new_tab":
+        tid = new_agent_tab()
+        return {"target_id": bind(tid)}
+    if meta == "switch_tab":
+        tid = bind(req["target_id"])
+        return {"target_id": tid, "session_id": _session_for(tid)}
+    if meta == "close_tab":
+        tid = req.get("target_id") or bound_tab()
+        if not is_agent_tab(tid):
+            raise RuntimeError(f"{tid} is not a tab in the agent window")
+        return {"closed": close_agent_tab(tid)}
+    if meta in ("release_tabs", "mark_tab"):
+        raise RuntimeError("Use close_tab(tab) for individual background tabs in safe mode")
     if meta == "current_tab":
         for attempt in (1, 2):
             tid = bound_tab()
