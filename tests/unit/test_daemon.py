@@ -2000,3 +2000,12 @@ def test_cdp_deny_corrupt_marker_fails_closed(monkeypatch):
 
     with pytest.raises(ValueError, match="garbage"):
         daemon.Daemon()
+
+
+def test_browser_level_command_opens_no_tab():
+    """Safe mode asks Browser.getWindowForTarget on every call: it must not open a blank tab for the owner."""
+    d = _daemon(PERSON)
+    (r,) = _run(d, cmd("a", "Browser.getWindowForTarget", targetId="person-tab"))
+    assert "result" in r
+    assert d.cdp.sent("Target.createTarget") == []
+    assert d.cdp.sent("Browser.getWindowForTarget") == [None]

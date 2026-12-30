@@ -1451,7 +1451,9 @@ class Daemon:
         method, params, sid = req["method"], req.get("params") or {}, req.get("session_id")
         if self.deny and (denied := cdp_denied(method, params)):
             return {"error": denied}
-        if method.startswith("Target."):  # browser-level; never routed through a tab session
+        # Browser-level; never routed through a tab session. Browser.* too: routing
+        # Browser.getWindowForTarget through _current() opened a blank tab per owner.
+        if method.startswith(("Target.", "Browser.")):
             if method in GUARDED and self._holder(params.get("targetId")) not in (None, key):
                 return self._taken(o, params.get("targetId"))
             if method == "Target.attachToTarget" and self.info.get(params.get("targetId"), {}).get("type") == "iframe" \
